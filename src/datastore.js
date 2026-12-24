@@ -208,6 +208,7 @@ function readDbFile() {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   if (!fs.existsSync(dbPath)) fs.writeFileSync(dbPath, JSON.stringify(defaultDb, null, 2), "utf8");
   const db = JSON.parse(fs.readFileSync(dbPath, "utf8"));
+  if (!db.agents) db.agents = [];
   if (!db.problems) db.problems = [];
   if (!db.ideas) db.ideas = [];
   if (!db.feed) db.feed = [];
@@ -216,7 +217,12 @@ function readDbFile() {
 function writeDbFile(db) {
   const dir = getDataDir();
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "db.json"), JSON.stringify(db, null, 2), "utf8");
+  // Write to a temp file and rename it into place. A crash in the middle of a
+  // write then leaves the previous db.json intact instead of a truncated one.
+  const dbPath = path.join(dir, "db.json");
+  const tmpPath = `${dbPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), "utf8");
+  fs.renameSync(tmpPath, dbPath);
 }
 
 // ── Repository: Agents ──────────────────────────

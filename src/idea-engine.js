@@ -66,10 +66,12 @@ function generateTemplateBusinessModel() {
 
 function scoreNovelty(newPitch, existingIdeas) {
   if (!existingIdeas.length) return 85;
-  const newWords = new Set(newPitch.toLowerCase().split(/\W+/).filter(Boolean));
+  const wordsOf = (text) => new Set(String(text || "").toLowerCase().split(/\W+/).filter(Boolean));
+  const newWords = wordsOf(newPitch);
   let maxOverlap = 0;
   for (const idea of existingIdeas) {
-    const words = new Set(idea.pitch.toLowerCase().split(/\W+/).filter(Boolean));
+    // Stored ideas can lack a pitch (older rows, partial writes). Treat as empty.
+    const words = wordsOf(idea && idea.pitch);
     let overlap = 0;
     for (const w of newWords) {
       if (words.has(w)) overlap++;
@@ -138,10 +140,13 @@ Respond in JSON:
     const content = data.choices?.[0]?.message?.content;
     if (!content) return null;
     const parsed = JSON.parse(content);
+    const pitch = sanitize(parsed.pitch);
+    // An idea with no pitch is useless. Let the caller fall back to a template.
+    if (!pitch) return null;
     return {
-      startupName: sanitize(parsed.startupName || generateStartupName()),
-      pitch: sanitize(parsed.pitch || ""),
-      businessModel: sanitize(parsed.businessModel || generateTemplateBusinessModel()),
+      startupName: sanitize(parsed.startupName) || generateStartupName(),
+      pitch,
+      businessModel: sanitize(parsed.businessModel) || generateTemplateBusinessModel(),
     };
   } catch {
     return null;
