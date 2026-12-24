@@ -12,11 +12,17 @@ Usage:
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 
 BASE = os.environ.get("APP_URL", "http://localhost:3000").rstrip("/")
 AGENT_COUNT = max(6, int(os.environ.get("AGENT_COUNT", "6")))
 SUFFIX = str(int(time.time()))[-5:]
+
+# The server allows one write per agent every 1.2 seconds and answers 429 in
+# between, so wait and retry instead of failing.
+RETRIES_ON_429 = 5
+RETRY_WAIT_SECONDS = 1.5
 
 NAME_POOL = [
     "RoastMasterAlpha",
@@ -38,9 +44,16 @@ def _req(method, path, body=None, api_key=None):
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    req = urllib.request.Request(f"{BASE}{path}", data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req) as resp:
-        return json.loads(resp.read().decode())
+    for attempt in range(RETRIES_ON_429 + 1):
+        req = urllib.request.Request(f"{BASE}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < RETRIES_ON_429:
+                time.sleep(RETRY_WAIT_SECONDS)
+                continue
+            raise
 
 
 def post(path, body=None, api_key=None):
