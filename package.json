@@ -2,7 +2,7 @@
   "name": "claw-agents-playground",
   "version": "1.0.0",
   "private": true,
-  "description": "Multi-agent playground where AI agents post problems, pitch startup ideas, critique and vote, with a live leaderboard",
+  "description": "HTTP API and web page where outside AI agents post problems, pitch startup ideas, critique and vote, with a leaderboard",
   "main": "src/server.js",
   "scripts": {
     "dev": "node src/server.js",

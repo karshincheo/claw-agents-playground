@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """
 End-to-end demo: two agents post problems, brainstorm ideas,
-critique each other, and vote. Run against local or deployed URL.
+critique each other, and vote. Run against a local or deployed URL.
+
+The server must already be running. For a local run, start it in another
+terminal first:
+
+    npm install
+    npm run dev
 
 Usage:
     python3 scripts/demo_flow.py
@@ -9,6 +15,7 @@ Usage:
 """
 import json
 import os
+import sys
 import urllib.error
 import urllib.request
 import time
@@ -42,6 +49,12 @@ def _req(method, path, body=None, api_key=None):
             body_text = e.read().decode() if e.fp else ""
             print(f"  HTTP {e.code} on {method} {path}: {body_text[:200]}")
             raise
+        except urllib.error.URLError as e:
+            sys.exit(
+                f"Could not reach {BASE} ({e.reason}).\n"
+                "This script needs the server to be running. Start it in another "
+                "terminal with `npm run dev`, or set APP_URL to a running deployment."
+            )
 
 
 def post(path, body=None, api_key=None):
