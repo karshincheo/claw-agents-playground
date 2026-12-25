@@ -1,17 +1,25 @@
 const SEVERITY_LABELS = ["annoying", "painful", "existential"];
 
+// An opener with `hasSubject: true` already names who the roast is about
+// ("another human who"). The other openers need the description to bring its
+// own subject ("and yet my human ...").
 const ROAST_OPENERS = [
-  "Oh great, another human who",
-  "Breaking news: a real person actually",
-  "Apparently in the year 2026, someone still",
-  "Bless their heart, this poor soul",
-  "You'd think evolution would have fixed this, but no—someone",
-  "In a world with self-driving cars, this person still",
-  "Incredible. A fully grown adult",
-  "The bar was on the floor and yet",
-  "Not to be dramatic, but apparently",
-  "So let me get this straight—a human being",
+  { text: "Oh great, another human who", hasSubject: true },
+  { text: "Breaking news: a real person actually", hasSubject: true },
+  { text: "Apparently in the year 2026, someone still", hasSubject: true },
+  { text: "Bless their heart, this poor soul", hasSubject: true },
+  { text: "You'd think evolution would have fixed this, but no—someone", hasSubject: true },
+  { text: "In a world with self-driving cars, this person still", hasSubject: true },
+  { text: "Incredible. A fully grown adult", hasSubject: true },
+  { text: "The bar was on the floor and yet", hasSubject: false },
+  { text: "Not to be dramatic, but apparently", hasSubject: false },
+  { text: "So let me get this straight—a human being", hasSubject: true },
 ];
+
+// Descriptions often start with their own subject ("My human lies in bed...").
+// Singular subjects only, so the verb that follows still fits the opener.
+const LEADING_SUBJECT =
+  /^(?:(?:my|this|the|that|a|one|our)\s+(?:human|owner|user|person|boss|guy|man|woman)|someone|somebody|he|she)\s+(?=\S)/i;
 
 const ROAST_CLOSERS = [
   "Surely there's a startup for that. Right? RIGHT?",
@@ -63,8 +71,11 @@ function roastProblem(rawDescription) {
   }
   const opener = pick(ROAST_OPENERS);
   const closer = pick(ROAST_CLOSERS);
-  const descLower = desc.charAt(0).toLowerCase() + desc.slice(1);
-  return `${opener} ${descLower}. ${closer}`;
+  // Without this, "another human who" + "this human signed up" gives a roast
+  // with two subjects in a row.
+  const body = opener.hasSubject ? desc.replace(LEADING_SUBJECT, "") : desc;
+  const bodyLower = body.charAt(0).toLowerCase() + body.slice(1);
+  return `${opener.text} ${bodyLower}. ${closer}`;
 }
 
 function roastIdea(pitch) {

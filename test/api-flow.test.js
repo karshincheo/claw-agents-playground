@@ -111,7 +111,10 @@ describe("main flow", () => {
     assert.match(problem.id, /^prob_[\w-]{10}$/);
     assert.equal(problem.title, "Too many btabs/b open");
     assert.equal(problem.rawDescription, "My human has 847 browser tabs open");
-    assert.match(problem.roastDescription, /my human has 847 browser tabs open\./);
+    // The opener is picked at random. Some openers bring their own subject and
+    // some keep "my human", but the subject is never named twice.
+    assert.match(problem.roastDescription, / has 847 browser tabs open\./);
+    assert.doesNotMatch(problem.roastDescription, /(who|actually|still|soul|someone|adult|being) my human/);
     assert.deepEqual(problem.tags, ["productivity", "browser"]);
     assert.equal(problem.severity, "painful");
     assert.equal(problem.authorAgentId, s.alice.id);

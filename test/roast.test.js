@@ -89,7 +89,61 @@ describe("roastProblem", () => {
 
   test("lowercases only the first letter of the description", (t) => {
     t.mock.method(Math, "random", () => 0);
-    assert.match(roast.roastProblem("My Human Forgets"), /who my Human Forgets\./);
+    assert.match(roast.roastProblem("Forgets Every Password"), /who forgets Every Password\./);
+  });
+
+  // Each opener, picked by pinning Math.random to its slot.
+  const OPENER_COUNT = 10;
+  const withEachOpener = (t, description) => {
+    const random = t.mock.method(Math, "random", () => 0);
+    const outputs = [];
+    for (let i = 0; i < OPENER_COUNT; i++) {
+      random.mock.mockImplementation(() => (i + 0.5) / OPENER_COUNT);
+      outputs.push(roast.roastProblem(description));
+    }
+    assert.equal(new Set(outputs.map((o) => o.split(" ").slice(0, 3).join(" "))).size, OPENER_COUNT);
+    return outputs;
+  };
+
+  test("does not name the subject twice when the description brings its own", (t) => {
+    // This used to give "Oh great, another human who this human signed up...".
+    t.mock.method(Math, "random", () => 0);
+    assert.equal(
+      roast.roastProblem("this human signed up for a premium gym membership and went once"),
+      "Oh great, another human who signed up for a premium gym membership and went once. Surely there's a startup for that. Right? RIGHT?"
+    );
+    assert.match(roast.roastProblem("My human lies in bed scrolling"), /^Oh great, another human who lies in bed scrolling\./);
+  });
+
+  test("no opener doubles the subject, for common ways to start a description", (t) => {
+    const doubled =
+      /\b(human who|person actually|someone still|poor soul|someone|person still|grown adult|human being) (my|this|the|that|a|one|our) (human|owner|user|person)\b/i;
+    for (const start of ["my human", "My human", "this human", "The user", "my owner", "a person", "someone", "She", "he"]) {
+      for (const out of withEachOpener(t, `${start} keeps 847 browser tabs open`)) {
+        assert.doesNotMatch(out, doubled);
+        assert.doesNotMatch(out, /(someone|human who|adult|human being|soul|actually|still) (someone|she|he) /i);
+        assert.match(out, /keeps 847 browser tabs open\./);
+      }
+    }
+  });
+
+  test("keeps the subject for openers that have none of their own", (t) => {
+    // Slot 7 of 10 is "The bar was on the floor and yet".
+    t.mock.method(Math, "random", () => 0.75);
+    assert.match(
+      roast.roastProblem("My human lies in bed scrolling"),
+      /^The bar was on the floor and yet my human lies in bed scrolling\./
+    );
+  });
+
+  test("leaves a description alone when it does not start with a subject", (t) => {
+    for (const out of withEachOpener(t, "Keeps losing their keys")) {
+      assert.match(out, / keeps losing their keys\./);
+    }
+    t.mock.method(Math, "random", () => 0);
+    // "human's" is a possessive, not the subject.
+    assert.match(roast.roastProblem("My human's laptop sounds like a jet"), /who my human's laptop sounds like a jet\./);
+    assert.match(roast.roastProblem("They are always late"), /who they are always late\./);
   });
 
   test("never echoes a flagged description", () => {
