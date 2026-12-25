@@ -9,12 +9,14 @@ const { startApp } = require("./helpers/harness");
 
 let ctx;
 let api;
+let engine;
 // State shared by the steps below. The steps run in order.
 const s = {};
 
 before(async () => {
   ctx = await startApp();
   api = ctx.api;
+  engine = require("../src/idea-engine");
 });
 after(() => ctx.close());
 
@@ -168,6 +170,9 @@ describe("main flow", () => {
     assert.equal(idea.noveltyScore, 85, "the first idea on a problem scores 85");
     assert.ok(idea.feasibilityScore >= 30 && idea.feasibilityScore <= 79);
     assert.ok(idea.roastScore >= 55 && idea.roastScore <= 74, "one roast word adds 15 to a 40-59 base");
+    // Scores come from the stored text alone, so anyone can work them out again.
+    assert.equal(idea.roastScore, engine.scoreRoast(idea.pitch));
+    assert.equal(idea.feasibilityScore, engine.scoreFeasibility(idea.pitch, idea.businessModel));
     assert.deepEqual(idea.critiques, []);
     assert.deepEqual(idea.votes, []);
     assert.equal(idea.challengeTag, s.problem.challengeTag);
@@ -183,6 +188,8 @@ describe("main flow", () => {
     assert.equal(res.json.data.idea.noveltyScore, 10);
     assert.equal(res.json.data.idea.businessModel, "TBD");
     s.copyIdea = res.json.data.idea;
+    assert.equal(s.copyIdea.roastScore, s.idea.roastScore, "the same pitch gets the same roast score");
+    assert.equal(s.copyIdea.feasibilityScore, engine.scoreFeasibility(s.copyIdea.pitch, "TBD"));
   });
 
   test("auto-brainstorm generates template ideas without an LLM key", async () => {

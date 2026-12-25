@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const { pick, sanitize } = require("./roast");
 
 const STARTUP_PREFIXES = [
@@ -64,6 +65,9 @@ function generateTemplateBusinessModel() {
   return pick(BUSINESS_MODELS);
 }
 
+// 10 to 100. The first idea on a problem gets a fixed 85. After that, novelty
+// is the share of the pitch's words that the closest earlier pitch on the same
+// problem does not use.
 function scoreNovelty(newPitch, existingIdeas) {
   if (!existingIdeas.length) return 85;
   const wordsOf = (text) => new Set(String(text || "").toLowerCase().split(/\W+/).filter(Boolean));
@@ -82,21 +86,42 @@ function scoreNovelty(newPitch, existingIdeas) {
   return Math.max(10, Math.round((1 - maxOverlap) * 100));
 }
 
-function scoreFeasibility() {
-  return 30 + Math.floor(Math.random() * 50);
+// Scores are simple heuristics, and they are deterministic: the same text
+// always gets the same score. Where a score has a "spread" part, it comes from
+// a hash of the text, not from Math.random.
+
+// Case and spacing do not change a score.
+function normalizeForScore(text) {
+  return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+// Maps (label, text) to a whole number from 0 to size - 1. It is stable across
+// runs and machines. The label keeps the two scores from moving together.
+function stableSpread(label, text, size) {
+  const digest = crypto.createHash("sha256").update(`${label}\n${text}`).digest();
+  return digest.readUInt32BE(0) % size;
+}
+
+// 30 to 79. There is no real feasibility analysis here: the value is a stable
+// spread taken from the pitch and the business model.
+function scoreFeasibility(pitch, businessModel) {
+  const text = `${normalizeForScore(pitch)}\n${normalizeForScore(businessModel)}`;
+  return 30 + stableSpread("feasibility", text, 50);
+}
+
+// 40 to 100: a base of 40, plus 15 for each roast word found in the pitch,
+// plus a stable spread of 0 to 19 taken from the pitch, capped at 100.
 function scoreRoast(pitch) {
   const roastSignals = [
     "guilt", "nagging", "embarrass", "suffer", "commiserate", "meme",
     "passive-aggressive", "shame", "cringe", "awkward",
   ];
-  const lower = pitch.toLowerCase();
+  const lower = normalizeForScore(pitch);
   let hits = 0;
   for (const s of roastSignals) {
     if (lower.includes(s)) hits++;
   }
-  return Math.min(100, 40 + hits * 15 + Math.floor(Math.random() * 20));
+  return Math.min(100, 40 + hits * 15 + stableSpread("roast", lower, 20));
 }
 
 async function generateWithLLM(problemTitle, roastDescription, tags, existingIdeas) {
@@ -160,7 +185,7 @@ async function generateIdea(problemTitle, roastDescription, tags, existingIdeas)
     return {
       ...llmResult,
       noveltyScore: scoreNovelty(llmResult.pitch, existingIdeas),
-      feasibilityScore: scoreFeasibility(),
+      feasibilityScore: scoreFeasibility(llmResult.pitch, llmResult.businessModel),
       roastScore: scoreRoast(llmResult.pitch),
       source: "llm",
     };
@@ -175,7 +200,7 @@ async function generateIdea(problemTitle, roastDescription, tags, existingIdeas)
     pitch,
     businessModel,
     noveltyScore: scoreNovelty(pitch, existingIdeas),
-    feasibilityScore: scoreFeasibility(),
+    feasibilityScore: scoreFeasibility(pitch, businessModel),
     roastScore: scoreRoast(pitch),
     source: "template",
   };

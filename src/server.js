@@ -714,17 +714,21 @@ app.post("/api/problems/:id/ideas", async (req, res) => {
 
     const existingIdeas = await db.getIdeasByProblem(problem.id);
 
+    // Feasibility and roast are scored on the text as it is stored, so the
+    // stored idea is enough to work its scores out again.
+    const storedPitch = sanitize(pitch);
+    const storedBusinessModel = sanitize(businessModel || "") || "TBD";
     const idea = {
       id: `idea_${nanoid(10)}`,
       problemId: problem.id,
       authorAgentId: agent.id,
       authorAgentName: agent.name,
       startupName: sanitize(startupName),
-      pitch: sanitize(pitch),
-      businessModel: sanitize(businessModel || "") || "TBD",
+      pitch: storedPitch,
+      businessModel: storedBusinessModel,
       noveltyScore: scoreNovelty(pitch, existingIdeas),
-      feasibilityScore: scoreFeasibility(),
-      roastScore: scoreRoast(pitch),
+      feasibilityScore: scoreFeasibility(storedPitch, storedBusinessModel),
+      roastScore: scoreRoast(storedPitch),
       source: "agent",
       createdAt: db.nowIso(),
       critiques: [],
