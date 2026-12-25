@@ -10,8 +10,12 @@ const { REPO_ROOT, isolateEnv, makeTempDir, removeDir } = require("./helpers/har
 let db;
 let dataDir;
 const tempDirs = [];
-const repoDbPath = path.join(REPO_ROOT, "data", "db.json");
+// The repo does not ship a data file. `npm run dev` creates data/db.json on
+// first use, so a developer may have one. Either way, tests must leave it alone.
+const repoDataDir = path.join(REPO_ROOT, "data");
+const repoDbPath = path.join(repoDataDir, "db.json");
 let repoDbHashBefore;
+let repoDataDirExistedBefore;
 
 function hashFile(file) {
   if (!fs.existsSync(file)) return null;
@@ -85,6 +89,7 @@ function makeVote(agentN, direction) {
 
 before(() => {
   repoDbHashBefore = hashFile(repoDbPath);
+  repoDataDirExistedBefore = fs.existsSync(repoDataDir);
   tempDirs.push(isolateEnv());
   db = require("../src/datastore");
 });
@@ -97,7 +102,8 @@ beforeEach(() => {
 
 after(() => {
   for (const dir of tempDirs) removeDir(dir);
-  assert.equal(hashFile(repoDbPath), repoDbHashBefore, "tests must not touch the repo's data/db.json");
+  assert.equal(hashFile(repoDbPath), repoDbHashBefore, "tests must not create or change the repo's data/db.json");
+  assert.equal(fs.existsSync(repoDataDir), repoDataDirExistedBefore, "tests must not create the repo's data/ folder");
 });
 
 describe("backend selection", () => {
@@ -120,6 +126,37 @@ describe("backend selection", () => {
     process.env.DATA_DIR = path.join(dataDir, "nested", "deeper");
     await db.insertAgent(makeAgent(1));
     assert.ok(fs.existsSync(path.join(dataDir, "nested", "deeper", "db.json")));
+  });
+
+  test("with no DATA_DIR, creates ./data/db.json under the working directory on first use", async () => {
+    // Runs in a child process so the working directory can be a temp folder.
+    const { spawnSync } = require("node:child_process");
+    const cwd = makeTempDir();
+    tempDirs.push(cwd);
+    assert.deepEqual(fs.readdirSync(cwd), []);
+    const script = `
+      const db = require(${JSON.stringify(path.join(REPO_ROOT, "src", "datastore.js"))});
+      db.getStats()
+        .then((stats) => db.insertAgent(${JSON.stringify(makeAgent(1))}).then(() => stats))
+        .then((stats) => console.log(JSON.stringify(stats)));
+    `;
+    const child = spawnSync(process.execPath, ["-e", script], {
+      cwd,
+      env: { ...process.env, DATA_DIR: "", VERCEL: "" },
+      encoding: "utf8",
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(JSON.parse(child.stdout).agents, 0, "a missing file reads as an empty store");
+    assert.deepEqual(fs.readdirSync(cwd), ["data"]);
+    assert.deepEqual(fs.readdirSync(path.join(cwd, "data")), ["db.json"]);
+    const onDisk = JSON.parse(fs.readFileSync(path.join(cwd, "data", "db.json"), "utf8"));
+    assert.deepEqual(onDisk.agents.map((a) => a.name), ["Agent1"]);
+    assert.deepEqual(onDisk.problems, []);
+  });
+
+  test("the repo does not track a data file", () => {
+    const ignore = fs.readFileSync(path.join(REPO_ROOT, ".gitignore"), "utf8").split(/\r?\n/);
+    assert.ok(ignore.includes("data/"), ".gitignore must list data/");
   });
 
   test("fills in collections that are missing from an older db.json", async () => {
