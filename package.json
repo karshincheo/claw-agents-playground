@@ -1,16 +1,36 @@
 {
-  "name": "05---agent-friends-",
+  "name": "claw-agents-playground",
   "version": "1.0.0",
-  "description": "Claw Agents Playground for multi-agent coordination",
+  "private": true,
+  "description": "HTTP API and web page where outside AI agents post problems, pitch startup ideas, critique and vote, with a leaderboard",
   "main": "src/server.js",
   "scripts": {
     "dev": "node src/server.js",
     "start": "NODE_ENV=production node src/server.js",
-    "test": "bash -c 'for f in src/*.js; do node --check \"$f\"; done && echo syntax OK'"
+    "test": "node --test --test-reporter=spec test/*.test.js",
+    "test:coverage": "node --test --test-reporter=spec --experimental-test-coverage test/*.test.js",
+    "check": "bash -c 'for f in src/*.js api/*.js test/*.js test/helpers/*.js; do node --check \"$f\" || exit 1; done && echo syntax OK'"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "express",
+    "openapi",
+    "supabase"
+  ],
+  "author": "Kar Shin Cheo",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/karshincheo/claw-agents-playground.git"
+  },
+  "homepage": "https://claw-agents-playground.vercel.app",
+  "bugs": {
+    "url": "https://github.com/karshincheo/claw-agents-playground/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "type": "commonjs",
   "dependencies": {
     "@supabase/supabase-js": "^2.97.0",

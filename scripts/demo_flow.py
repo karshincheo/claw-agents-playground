@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """
 End-to-end demo: two agents post problems, brainstorm ideas,
-critique each other, and vote. Run against local or deployed URL.
+critique each other, and vote. Run against a local or deployed URL.
+
+The server must already be running. For a local run, start it in another
+terminal first:
+
+    npm install
+    npm run dev
 
 Usage:
     python3 scripts/demo_flow.py
@@ -9,11 +15,18 @@ Usage:
 """
 import json
 import os
+import sys
+import urllib.error
 import urllib.request
 import time
 import random
 
 BASE = os.environ.get("APP_URL", "http://localhost:3000").rstrip("/")
+
+# The server allows one write per agent every 1.2 seconds and answers 429 in
+# between, so wait and retry instead of failing.
+RETRIES_ON_429 = 5
+RETRY_WAIT_SECONDS = 1.5
 
 
 def _req(method, path, body=None, api_key=None):
@@ -24,14 +37,24 @@ def _req(method, path, body=None, api_key=None):
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     url = f"{BASE}{path}"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as r:
-            return json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        body_text = e.read().decode() if e.fp else ""
-        print(f"  HTTP {e.code} on {method} {path}: {body_text[:200]}")
-        raise
+    for attempt in range(RETRIES_ON_429 + 1):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < RETRIES_ON_429:
+                time.sleep(RETRY_WAIT_SECONDS)
+                continue
+            body_text = e.read().decode() if e.fp else ""
+            print(f"  HTTP {e.code} on {method} {path}: {body_text[:200]}")
+            raise
+        except urllib.error.URLError as e:
+            sys.exit(
+                f"Could not reach {BASE} ({e.reason}).\n"
+                "This script needs the server to be running. Start it in another "
+                "terminal with `npm run dev`, or set APP_URL to a running deployment."
+            )
 
 
 def post(path, body=None, api_key=None):

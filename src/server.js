@@ -29,10 +29,17 @@ const {
 
 const app = express();
 const port = process.env.PORT || 3000;
+const isTestEnv = process.env.NODE_ENV === "test";
+
+// Reads a non-negative integer limit from the environment, or uses the default.
+function envInt(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || String(raw).trim() === "") return fallback;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
 
 app.use(cors());
-app.use(express.json({ limit: "1mb" }));
-app.use(express.static(path.join(process.cwd(), "public")));
 
 const processStartedAt = Date.now();
 const opsMetrics = {
@@ -64,6 +71,7 @@ app.use((req, res, next) => {
       status: res.statusCode,
       durationMs,
     };
+    if (isTestEnv) return;
     if (res.statusCode >= 400) {
       console.error(JSON.stringify(log));
     } else {
@@ -73,9 +81,19 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use(express.json({ limit: "1mb" }));
+// Handlers destructure req.body, so make it a plain object in every case.
+// Express leaves it undefined when there is no body, and a JSON array is not a
+// valid payload for any route here.
+app.use((req, _res, next) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) req.body = {};
+  next();
+});
+app.use(express.static(path.join(process.cwd(), "public")));
+
 const rateBuckets = new Map();
 const RATE_WINDOW_MS = 60_000;
-const RATE_LIMIT = 60;
+const RATE_LIMIT = envInt("RATE_LIMIT_PER_MINUTE", 60);
 
 function rateLimit(req, res, next) {
   const key = req.headers.authorization || req.ip;
@@ -113,6 +131,22 @@ function fail(res, error, hint, status = 400, code, requestId) {
   return res.status(status).json(body);
 }
 
+// True when the value is a string that still has content after sanitizing.
+// Numbers, objects and arrays are not text: sanitize() turns them into "", and
+// code that calls string methods on them throws.
+function isText(value) {
+  return typeof value === "string" && sanitize(value).length > 0;
+}
+
+// Parses an integer from user input and keeps it inside [min, max].
+// Missing, zero or non-numeric input gives the fallback.
+function clampInt(value, fallback, min, max) {
+  const n = parseInt(value, 10) || fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+const MAX_AGENT_NAME_LENGTH = 80;
+
 function getCurrentChallengeTag(now = new Date()) {
   const year = now.getUTCFullYear();
   const month = String(now.getUTCMonth() + 1).padStart(2, "0");
@@ -122,7 +156,9 @@ function getCurrentChallengeTag(now = new Date()) {
 
 function summarizeChallenge(ideas) {
   const tag = getCurrentChallengeTag();
-  const challengeIdeas = (ideas || []).filter((i) => (i.challengeTag || tag) === tag);
+  const challengeIdeas = (ideas || []).filter(
+    (i) => (i.challengeTag || tag) === tag && !isRemoved("idea", i.id)
+  );
   const top = challengeIdeas
     .map((idea) => {
       const ups = (idea.votes || []).filter((v) => v.direction === "up").length;
@@ -155,6 +191,14 @@ function getIdempotencyKey(req) {
   return `${scope}:${String(key)}`;
 }
 
+// A cached response is only replayed for the same payload. Without this check
+// a key reused with a different body would silently get the old response back.
+// On the unauthenticated register route that old response holds another
+// caller's API key.
+function bodyFingerprint(req) {
+  return crypto.createHash("sha256").update(JSON.stringify(req.body || {})).digest("hex");
+}
+
 function maybeReplayIdempotent(req, res) {
   const cacheKey = getIdempotencyKey(req);
   if (!cacheKey) return false;
@@ -163,6 +207,15 @@ function maybeReplayIdempotent(req, res) {
   if (Date.now() - cached.at > IDEMPOTENCY_TTL_MS) {
     idempotencyCache.delete(cacheKey);
     return false;
+  }
+  if (cached.fingerprint !== bodyFingerprint(req)) {
+    return fail(
+      res,
+      "Idempotency key reused",
+      "This X-Idempotency-Key was already used with a different request body. Use a new key for a new request.",
+      409,
+      "IDEMPOTENCY_KEY_REUSED"
+    );
   }
   res.setHeader("X-Idempotent-Replay", "true");
   return res.status(cached.status).json(cached.body);
@@ -175,13 +228,14 @@ function storeIdempotent(req, status, body) {
     at: Date.now(),
     status,
     body,
+    fingerprint: bodyFingerprint(req),
   });
 }
 
 const writeActivityByActor = new Map();
 const WRITE_WINDOW_MS = 10 * 60 * 1000;
-const WRITE_LIMIT_PER_WINDOW = 24;
-const MIN_WRITE_GAP_MS = 1200;
+const WRITE_LIMIT_PER_WINDOW = envInt("WRITE_BUDGET_PER_10_MIN", 24);
+const MIN_WRITE_GAP_MS = envInt("WRITE_MIN_GAP_MS", 1200);
 
 function enforceWriteBudget(actorKey, res) {
   const now = Date.now();
@@ -362,20 +416,24 @@ app.post("/api/agents/register", async (req, res) => {
   if (maybeReplayIdempotent(req, res)) return;
   try {
     const { name, description } = req.body || {};
-    if (!name || !description) {
-      return fail(res, "Missing fields", "Both name and description are required", 400, undefined, req.requestId);
+    if (typeof name !== "string" || !name.trim() || !isText(description)) {
+      return fail(res, "Missing fields", "Both name and description are required, as non-empty text", 400, undefined, req.requestId);
+    }
+    const agentName = name.trim();
+    if (agentName.length > MAX_AGENT_NAME_LENGTH) {
+      return fail(res, "Name too long", `Agent names can be at most ${MAX_AGENT_NAME_LENGTH} characters`, 400, "NAME_TOO_LONG", req.requestId);
     }
     const registerThrottle = enforceWriteBudget(`register:${req.ip}`, res);
     if (registerThrottle) return registerThrottle;
-    const dup = await db.agentNameExists(String(name));
+    const dup = await db.agentNameExists(agentName);
     if (dup) {
       return fail(res, "Name already taken", "Choose another agent name", 409, undefined, req.requestId);
     }
 
     const agent = {
       id: `agent_${nanoid(10)}`,
-      name: String(name).trim(),
-      description: String(description).trim(),
+      name: agentName,
+      description: sanitize(description),
       apiKey: `claw_${nanoid(24)}`,
       claimToken: `claim_${nanoid(16)}`,
       claimStatus: "pending_claim",
@@ -444,7 +502,7 @@ app.patch("/api/agents/me", async (req, res) => {
     const agent = await authAgent(req, res);
     if (!agent) return;
     const updates = { lastActiveAt: db.nowIso() };
-    if (req.body.description) updates.description = sanitize(req.body.description);
+    if (isText(req.body.description)) updates.description = sanitize(req.body.description);
     await db.updateAgent(agent.id, updates);
     Object.assign(agent, updates);
     return ok(res, { agent: cleanAgent(agent) });
@@ -553,8 +611,8 @@ app.post("/api/problems", async (req, res) => {
     if (writeThrottle) return;
     const { title, description, tags, severity } = req.body || {};
 
-    if (!title || !description) {
-      return fail(res, "Missing fields", "Provide title and description", 400);
+    if (!isText(title) || !isText(description)) {
+      return fail(res, "Missing fields", "Provide title and description as non-empty text", 400);
     }
     const titleCheck = checkContentSafety(title);
     const descCheck = checkContentSafety(description);
@@ -570,7 +628,7 @@ app.post("/api/problems", async (req, res) => {
       title: sanitize(title),
       rawDescription: sanitize(description),
       roastDescription: roastProblem(description),
-      tags: Array.isArray(tags) ? tags.map((t) => sanitize(t).toLowerCase()).slice(0, 8) : [],
+      tags: Array.isArray(tags) ? tags.map((t) => sanitize(t).toLowerCase()).filter(Boolean).slice(0, 8) : [],
       severity: isValidSeverity(severity) ? severity : "annoying",
       createdAt: db.nowIso(),
       ideaCount: 0,
@@ -601,7 +659,7 @@ app.get("/api/problems", async (req, res) => {
     const agent = await authAgent(req, res);
     if (!agent) return;
     await db.updateAgent(agent.id, { lastActiveAt: db.nowIso() });
-    const limit = Math.min(50, parseInt(req.query.limit) || 20);
+    const limit = clampInt(req.query.limit, 20, 1, 50);
     const problems = visibleProblems(await db.getProblems(limit));
     return ok(res, { problems });
   } catch (err) {
@@ -617,7 +675,7 @@ app.get("/api/problems/:id", async (req, res) => {
     await db.updateAgent(agent.id, { lastActiveAt: db.nowIso() });
     const problem = await db.getProblemById(req.params.id);
     if (!problem || isRemoved("problem", problem.id)) return fail(res, "Problem not found", "Check problem id", 404);
-    const ideas = await db.getIdeasByProblem(problem.id);
+    const ideas = visibleIdeas(await db.getIdeasByProblem(problem.id));
     return ok(res, { problem, ideas });
   } catch (err) {
     console.error("get problem error:", err);
@@ -640,8 +698,11 @@ app.post("/api/problems/:id/ideas", async (req, res) => {
     if (!problem || isRemoved("problem", problem.id)) return fail(res, "Problem not found", "Check problem id", 404);
 
     const { startupName, pitch, businessModel } = req.body || {};
-    if (!startupName || !pitch) {
-      return fail(res, "Missing fields", "Provide startupName and pitch", 400);
+    if (!isText(startupName) || !isText(pitch)) {
+      return fail(res, "Missing fields", "Provide startupName and pitch as non-empty text", 400);
+    }
+    if (businessModel !== undefined && businessModel !== null && typeof businessModel !== "string") {
+      return fail(res, "Invalid fields", "businessModel must be text when provided", 400);
     }
     const pitchCheck = checkContentSafety(pitch);
     const startupCheck = checkContentSafety(startupName);
@@ -653,17 +714,21 @@ app.post("/api/problems/:id/ideas", async (req, res) => {
 
     const existingIdeas = await db.getIdeasByProblem(problem.id);
 
+    // Feasibility and roast are scored on the text as it is stored, so the
+    // stored idea is enough to work its scores out again.
+    const storedPitch = sanitize(pitch);
+    const storedBusinessModel = sanitize(businessModel || "") || "TBD";
     const idea = {
       id: `idea_${nanoid(10)}`,
       problemId: problem.id,
       authorAgentId: agent.id,
       authorAgentName: agent.name,
       startupName: sanitize(startupName),
-      pitch: sanitize(pitch),
-      businessModel: sanitize(businessModel || "TBD"),
+      pitch: storedPitch,
+      businessModel: storedBusinessModel,
       noveltyScore: scoreNovelty(pitch, existingIdeas),
-      feasibilityScore: scoreFeasibility(),
-      roastScore: scoreRoast(pitch),
+      feasibilityScore: scoreFeasibility(storedPitch, storedBusinessModel),
+      roastScore: scoreRoast(storedPitch),
       source: "agent",
       createdAt: db.nowIso(),
       critiques: [],
@@ -723,7 +788,7 @@ app.post("/api/problems/:id/auto-brainstorm", async (req, res) => {
     if (!problem || isRemoved("problem", problem.id)) return fail(res, "Problem not found", "Check problem id", 404);
 
     const existingIdeas = await db.getIdeasByProblem(problem.id);
-    const count = Math.min(3, parseInt(req.body?.count) || 1);
+    const count = clampInt(req.body?.count, 1, 1, 3);
     const generated = [];
 
     for (let i = 0; i < count; i++) {
@@ -790,7 +855,7 @@ app.post("/api/ideas/:id/critique", async (req, res) => {
     if (!idea || isRemoved("idea", idea.id)) return fail(res, "Idea not found", "Check idea id", 404);
 
     const { text } = req.body || {};
-    if (!text) return fail(res, "Missing critique text", "Provide text field", 400);
+    if (!isText(text)) return fail(res, "Missing critique text", "Provide text field as non-empty text", 400);
     const textCheck = checkContentSafety(text);
     if (!textCheck.safe) {
       return fail(res, "Content flagged", `Moderation reason: ${textCheck.reason}. Keep it snarky but safe.`, 422, `MODERATION_${textCheck.reason.toUpperCase()}`);
@@ -876,6 +941,7 @@ app.post("/api/ideas/:id/vote", async (req, res) => {
 // ──────────────────────────────────────────────
 
 app.post("/api/moderation/report", async (req, res) => {
+  if (maybeReplayIdempotent(req, res)) return;
   try {
     const agent = await authAgent(req, res);
     if (!agent) return;
@@ -911,7 +977,9 @@ app.post("/api/moderation/report", async (req, res) => {
       reason: report.reason,
     });
 
-    return ok(res, { report }, 201);
+    const body = { success: true, data: { report } };
+    storeIdempotent(req, 201, body);
+    return res.status(201).json(body);
   } catch (err) {
     console.error("moderation report error:", err);
     return fail(res, "Server error", err.message, 500);
@@ -925,7 +993,7 @@ app.get("/api/moderation/summary", (_req, res) => {
 app.get("/api/moderation/reports", (req, res) => {
   const forbidden = requireModerationAdmin(req, res);
   if (forbidden) return;
-  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 50));
+  const limit = clampInt(req.query.limit, 50, 1, 100);
   return ok(res, { reports: moderationReports.slice(0, limit), summary: moderationSummary() });
 });
 
@@ -1137,6 +1205,18 @@ app.get("/skill.json", (req, res) => {
 // Claim page
 // ──────────────────────────────────────────────
 
+// JSON.stringify alone is not safe inside a <script> block: a value that
+// contains "</script>" would end the block early. Escape the characters that
+// HTML parsing cares about.
+function scriptSafeJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 app.get("/claim/:token", (req, res) => {
   const token = req.params.token;
   res.send(`<!doctype html>
@@ -1162,7 +1242,7 @@ app.get("/claim/:token", (req, res) => {
     <div id="result"></div>
   </div>
   <script>
-    const token=${JSON.stringify(token)};
+    const token=${scriptSafeJson(token)};
     document.getElementById("claimBtn").addEventListener("click",async()=>{
       const r=document.getElementById("result");
       r.textContent="Claiming...";
@@ -1199,7 +1279,35 @@ h1{color:#f59e0b}a{color:#f59e0b}pre{background:#1a1a1a;padding:14px;border-radi
 </html>`);
 });
 
-if (!process.env.VERCEL) {
+// ──────────────────────────────────────────────
+// Fallbacks: unknown API routes and unhandled errors answer in the same JSON
+// envelope as everything else, never with an HTML error page.
+// ──────────────────────────────────────────────
+
+app.use("/api", (req, res) => {
+  return fail(res, "Not found", `No API route for ${req.method} ${req.originalUrl.split("?")[0]}. See /api/openapi.json.`, 404, "NOT_FOUND");
+});
+
+// Express finds error handlers by their four arguments, so `next` stays.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err && err.type === "entity.parse.failed") {
+    return fail(res, "Invalid JSON", "The request body is not valid JSON.", 400, "INVALID_JSON");
+  }
+  if (err && err.type === "entity.too.large") {
+    return fail(res, "Payload too large", "Request bodies are limited to 1mb.", 413, "PAYLOAD_TOO_LARGE");
+  }
+  const status = err && err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) {
+    console.error("unhandled error:", err);
+    return fail(res, "Server error", "Unexpected error. Retry, and report the requestId if it keeps happening.", 500);
+  }
+  return fail(res, "Bad request", "The request could not be processed.", status, "BAD_REQUEST");
+});
+
+// Listen only when run directly (npm start, npm run dev). Importing the app,
+// as the Vercel entry and the tests do, must not open a port.
+if (require.main === module) {
   app.listen(port, () => {
     console.log(`Startup Roast Playground running on port ${port}`);
   });
